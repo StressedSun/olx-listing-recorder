@@ -40,28 +40,30 @@ def extract_listings(text: str) -> list[Listing]:
     return listings
 
 
-def count_area_buckets(areas: list[float]) -> dict[str, int]:
+def count_area_buckets(
+    areas: list[float],
+    limits: list[float],
+) -> dict[str, int]:
+    bucket_names = [f"Up to {limits[0]:g} m²"]
+
+    for lower, upper in zip(limits, limits[1:]):
+        bucket_names.append(
+            f"{lower:g} – {upper:g} m²"
+        )
+
+    bucket_names.append(f"Over {limits[-1]:g} m²")
+
     buckets = {
-        "Up to 20 m²": 0,
-        "20 – 40 m²": 0,
-        "40 – 60 m²": 0,
-        "60 – 80 m²": 0,
-        "80 – 100 m²": 0,
-        "Over 100 m²": 0,
+        bucket_name: 0
+        for bucket_name in bucket_names
     }
 
     for area in areas:
-        if area <= 20:
-            buckets["Up to 20 m²"] += 1
-        elif area <= 40:
-            buckets["20 – 40 m²"] += 1
-        elif area <= 60:
-            buckets["40 – 60 m²"] += 1
-        elif area <= 80:
-            buckets["60 – 80 m²"] += 1
-        elif area <= 100:
-            buckets["80 – 100 m²"] += 1
+        for index, limit in enumerate(limits):
+            if area <= limit:
+                buckets[bucket_names[index]] += 1
+                break
         else:
-            buckets["Over 100 m²"] += 1
+            buckets[bucket_names[-1]] += 1
 
     return buckets

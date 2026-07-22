@@ -1,7 +1,9 @@
 import csv
 import tkinter as tk
+import hashlib
 from tkinter import messagebox, filedialog
-
+from pathlib import Path
+from statistics import mean, median
 from parser import extract_listings, count_area_buckets
 
 
@@ -11,24 +13,81 @@ class ApartmentCounterApp:
         self.root.title("OLX Apartment Counter")
         self.root.geometry("700x520")
         self.root.resizable(False, False)
+        self.scanned_page_hashes: set[str] = set()
+        self.bucket_limits = [20, 40, 60, 80, 100]
 
         self.total_counts = {
-            "Up to 20 m²": 0,
-            "20 – 40 m²": 0,
-            "40 – 60 m²": 0,
-            "60 – 80 m²": 0,
-            "80 – 100 m²": 0,
-            "Over 100 m²": 0,
+            bucket_name: 0
+            for bucket_name in self.build_bucket_names()
         }
 
         self.pages_scanned = 0
         self.all_listings = []
-        self.scan_history = []
+        self.scan_history: list[dict] = []
 
         self.create_interface()
         self.update_results()
 
         self.root.bind_all("<Control-z>", self.undo_last_scan)
+
+    def build_bucket_names(self) -> list[str]:
+        limits = self.bucket_limits
+
+        names = [f"Up to {limits[0]} m²"]
+
+        for lower, upper in zip(limits, limits[1:]):
+            names.append(f"{lower} – {upper} m²")
+
+        names.append(f"Over {limits[-1]} m²")
+
+        return names
+
+    def get_bucket_name(self, area: float) -> str:
+        bucket_names = self.build_bucket_names()
+
+        for index, limit in enumerate(self.bucket_limits):
+            if area <= limit:
+                return bucket_names[index]
+
+        return bucket_names[-1]
+        
+    def calculate_bucket_statistics(self) -> dict[str, dict[str, float]]:
+        statistics: dict[str, dict[str, float]] = {}
+
+        for bucket_name in self.total_counts:
+            bucket_listings = [
+                listing
+                for listing in self.all_listings
+                if self.get_bucket_name(listing.area) == bucket_name
+            ]
+
+            if not bucket_listings:
+                statistics[bucket_name] = {
+                    "average_price": 0,
+                    "median_price": 0,
+                    "average_price_per_m2": 0,
+                    "median_price_per_m2": 0,
+                }
+                continue
+
+            prices = [
+                listing.estimated_price
+                for listing in bucket_listings
+            ]
+
+            prices_per_m2 = [
+                listing.price_per_m2
+                for listing in bucket_listings
+            ]
+
+            statistics[bucket_name] = {
+                "average_price": mean(prices),
+                "median_price": median(prices),
+                "average_price_per_m2": mean(prices_per_m2),
+                "median_price_per_m2": median(prices_per_m2),
+            }
+
+        return statistics
 
     def create_interface(self) -> None:
         title = tk.Label(
@@ -143,6 +202,28 @@ class ApartmentCounterApp:
             )
             return
 
+        normalised_text = "\n".join(
+            line.strip()
+            for line in text.splitlines()
+            if line.strip()
+        )
+
+        page_hash = hashlib.sha256(
+            normalised_text.encode("utf-8")
+        ).hexdigest()
+
+        if page_hash in self.scanned_page_hashes:
+            scan_again = messagebox.askyesno(
+                "Duplicate page detected",
+                (
+                    "This page appears to have already been scanned.\n\n"
+                    "Scan it again anyway?"
+                ),
+            )
+
+            if not scan_again:
+                return
+
         listings = extract_listings(text)
         areas = [listing.area for listing in listings]
 
@@ -153,10 +234,16 @@ class ApartmentCounterApp:
             )
             return
 
-        page_counts = count_area_buckets(areas)
+        page_counts = count_area_buckets(
+            areas,
+            self.bucket_limits,
+        )
 
         # Remember the actual listings from this page.
-        self.scan_history.append(listings.copy())
+        self.scan_history.append({
+            "listings": listings.copy(),
+            "page_hash": page_hash,
+        })
         self.all_listings.extend(listings)
 
         for bucket_name, count in page_counts.items():
@@ -168,7 +255,10 @@ class ApartmentCounterApp:
             text=f"Pages scanned: {self.pages_scanned} | Last page: {len(areas)} apartments"
         )
 
+        self.scanned_page_hashes.add(page_hash)
+
         self.update_results()
+        
 
     def update_results(self) -> None:
         total = sum(self.total_counts.values())
@@ -192,9 +282,16 @@ class ApartmentCounterApp:
             )
             return
 
-        last_listings = self.scan_history.pop()
+        last_scan = self.scan_history.pop()
+        last_listings = last_scan["listings"]
+        last_page_hash = last_scan["page_hash"]
+
+        self.scanned_page_hashes.discard(last_page_hash)
         last_areas = [listing.area for listing in last_listings]
-        last_counts = count_area_buckets(last_areas)
+        last_counts = count_area_buckets(
+            last_areas,
+            self.bucket_limits,
+        )
 
         for bucket_name, count in last_counts.items():
             self.total_counts[bucket_name] -= count
@@ -232,81 +329,92 @@ class ApartmentCounterApp:
             )
             return
 
-        file_path = filedialog.asksaveasfilename(
-            title="Save results as CSV",
-            defaultextension=".csv",
-            filetypes=[
-                ("CSV files", "*.csv"),
-                ("All files", "*.*"),
-            ],
-            initialfile="olx_apartment_results.csv",
+        folder_path = filedialog.askdirectory(
+            title="Choose export folder",
         )
 
-        if not file_path:
+        if not folder_path:
             return
 
+        export_folder = Path(folder_path)
+
+        listings_path = export_folder / "olx_apartment_listings.csv"
+        summary_path = export_folder / "olx_apartment_summary.csv"
+
         try:
+            bucket_statistics = self.calculate_bucket_statistics()
+
+            # Detailed listings file
             with open(
-                file_path,
+                listings_path,
                 mode="w",
                 newline="",
                 encoding="utf-8-sig",
-            ) as csv_file:
-                writer = csv.writer(csv_file)
+            ) as listings_file:
+                writer = csv.writer(listings_file)
 
                 writer.writerow([
                     "Area (m²)",
                     "Price per m² (zł)",
                     "Calculated total price (zł)",
+                    "Area range",
                 ])
 
                 for listing in self.all_listings:
                     writer.writerow([
                         listing.area,
-                        listing.price_per_m2,
+                        round(listing.price_per_m2, 2),
                         listing.estimated_price,
+                        self.get_bucket_name(listing.area),
                     ])
 
-                writer.writerow([])
-                writer.writerow(["SUMMARY"])
+            # Summary file
+            with open(
+                summary_path,
+                mode="w",
+                newline="",
+                encoding="utf-8-sig",
+            ) as summary_file:
+                writer = csv.writer(summary_file)
+
                 writer.writerow([
                     "Area range",
                     "Number of apartments",
-                    "Percentage",
+                    "Share",
+                    "Average price (zł)",
+                    "Median price (zł)",
+                    "Average price/m² (zł)",
+                    "Median price/m² (zł)",
                 ])
 
                 for bucket_name, count in self.total_counts.items():
-                    percentage = count / total * 100 if total else 0
+                    share = count / total if total else 0
+                    stats = bucket_statistics[bucket_name]
 
                     writer.writerow([
                         bucket_name,
                         count,
-                        f"{percentage:.1f}%",
+                        round(share, 4),
+                        round(stats["average_price"]),
+                        round(stats["median_price"]),
+                        round(stats["average_price_per_m2"], 2),
+                        round(stats["median_price_per_m2"], 2),
                     ])
-
-                writer.writerow([])
-                writer.writerow([
-                    "Total apartments",
-                    total,
-                    "",
-                ])
-
-                writer.writerow([
-                    "Pages scanned",
-                    self.pages_scanned,
-                    "",
-                ])
 
         except OSError as error:
             messagebox.showerror(
                 "Export failed",
-                f"The CSV file could not be saved.\n\n{error}",
+                f"The CSV files could not be saved.\n\n{error}",
             )
             return
 
         messagebox.showinfo(
             "Export complete",
-            "The CSV file was saved successfully.",
+            (
+                "Two CSV files were saved:\n\n"
+                "olx_apartment_listings.csv\n"
+                "olx_apartment_summary.csv"
+            ),
         )
 
     def reset_results(self) -> None:
@@ -324,6 +432,7 @@ class ApartmentCounterApp:
         self.pages_scanned = 0
         self.scan_history.clear()
         self.all_listings.clear()
+        self.scanned_page_hashes.clear()
         self.status_label.config(text="No pages scanned yet.")
         self.update_results()
 
