@@ -11,10 +11,10 @@ class ApartmentCounterApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("OLX Apartment Counter")
-        self.root.geometry("700x520")
+        self.root.geometry("700x550")
         self.root.resizable(False, False)
         self.scanned_page_hashes: set[str] = set()
-        self.bucket_limits = [20, 40, 60, 80, 100]
+        self.bucket_limits = [20, 40, 60, 80, 100, 150]
 
         self.total_counts = {
             bucket_name: 0
